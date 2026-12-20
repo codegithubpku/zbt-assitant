@@ -1,0 +1,83 @@
+Part-A
+
+Kamu membangun app Expo bernama Zaid-asisstant: asisten pribadi berbahasa Indonesia untuk chat, catatan, dan pengingat. Kerjakan berurutan. Berhenti hanya saat saya perlu menyetujui SQL atau melakukan sesuatu manual.
+
+0) Buat CLAUDE.md berisi aturan:
+   - Database hanya lewat MCP supabase-vibe. Jangan pakai server Supabase lain.
+   - Hanya library yang jalan di Expo Go, pasang dengan npx expo install.
+   - Ubah file yang ada, jangan buat versi kedua.
+   - Kalau menyentuh .env, app.json, atau memasang paket, tutup jawaban dengan "⚠️ RESTART EXPO: Ctrl+C lalu npx expo start".
+1) Proyek: buat dengan create-expo-app versi terbaru di folder ini (kalau folder tidak kosong, buat di folder sementara lalu salin). Hapus file dan komponen contoh template beserta import-nya, tapi route "/" (src/app/index) tetap harus ada dan hanya mengarahkan: sudah login ke tab Chat, belum login ke layar login. Di app.json set web.output ke "single".
+2) Tampilan: tema gelap dengan warna latar #1a120e, kartu #6b4a2e, aksen #A88462, teks #4A4A46. Simpan sebagai preset tema "utama" yang dibaca lewat hook useTheme() dari ThemeProvider (bukan import warna statis), supaya nanti bisa diganti dari CMS. Semua layar termasuk login memakai useTheme, dengan fallback ke "utama". Semua teks dan ikon tab tidak aktif kontras minimal 4.5:1. Empat tab: Chat, Catatan, Pengingat, Pengaturan.
+3) Database lewat MCP. Tunjukkan SQL dulu dan tunggu persetujuan saya, lalu simpan juga sebagai file di supabase/migrations.
+   - messages(id, user_id default auth.uid(), role 'user' atau 'assistant', content maksimal 4000 karakter, created_at)
+   - notes(id, user_id default auth.uid(), content maksimal 4000, created_at)
+   - reminders(id, user_id default auth.uid(), title maksimal 200, remind_at, done default false, created_at)
+   - RLS di semua tabel. notes dan reminders: user hanya baris sendiri untuk select, insert, update, delete. messages: hanya select dan insert milik sendiri, tanpa update dan delete. banners, app_flags, app_config: authenticated hanya select.
+   - Grant eksplisit ke authenticated sesuai aturan itu, tanpa grant ke anon. Index (user_id, created_at desc).
+   - Isi awal: app_config theme = utama; app_flags ai_enabled = true dan whatsapp_action = true; banners 3 baris: "Ingatkan aku minum air 1 jam lagi", "Catat ide konten: ", "Apa aja pengingat aku?".
+   - Setelah dijalankan, cek advisor keamanan.
+4) Login: ambil URL dan publishable key lewat MCP ke .env sebagai EXPO_PUBLIC_SUPABASE_URL dan EXPO_PUBLIC_SUPABASE_KEY. Pastikan .env masuk .gitignore. Jangan pakai service_role. Pakai supabase-js dengan sesi tersimpan lewat expo-sqlite sesuai pola Expo terbaru. Layar masuk/daftar email + password dengan pesan error yang jelas. Belum login tampil layar itu, sudah login masuk tab. Pengaturan: nama asisten dan nama user disimpan di user_metadata, plus tombol Keluar.
+5) Catatan dan Pengingat dari tabel: tambah, hapus, tandai selesai. Pengingat pakai pilihan waktu cepat (1 jam lagi, besok 09.00, minggu depan 09.00). Muat ulang data setiap tab dibuka.
+6) Chat menampilkan riwayat messages. Untuk sementara, pesan user dan balasan dummy disimpan ke messages (otak disambung di prompt berikutnya).
+Akhiri dengan npx tsc --noEmit dan daftar yang harus saya tes.
+
+1. Terminal 1: `npx expo start -c`, lalu scan QR di HP atau tekan `i` (simulator di Mac).
+2. Daftar akun → tambah catatan dan pengingat → kirim satu pesan di Chat.
+3. Tutup app sepenuhnya, buka lagi: masih login dan datanya masih ada.
+4. Keluar, daftar akun kedua: datanya harus kosong (bukti RLS jalan).
+5. Commit dengan pesan "Fondasi".
+
+
+Part-B (otaknya)
+
+Pastikan GEMINI_API_KEY sudah ada di Supabase → Edge Functions → Secrets.
+
+Sambungkan otak Zaid-asisstant. Secret GEMINI_API_KEY sudah saya isi di Supabase. Jangan minta atau tulis key itu di mana pun.
+
+1) Buat Edge Function "assistant" lewat MCP dan simpan kodenya di supabase/functions/assistant:
+   - verify_jwt aktif. User diambil dari JWT dan semua query memakai klien atas nama user (tanpa service_role). Jangan pernah mematikan pengecekan login sebagai solusi error.
+   - Di awal, baca app_flags: ai_enabled = false → tolak dengan "Zaid-asisstant lagi istirahat, coba lagi nanti."; whatsapp_action = false → jangan tawarkan open_whatsapp. Baris yang tidak ada dianggap menyala.
+   - Batas 30 pesan user per jam, dihitung dari messages.
+   - Urutan: cek batas → panggil Gemini → jalankan aksi → simpan pesan user dan balasan sekaligus. Gemini gagal = tidak ada yang tersimpan. Balasan dipotong 4000 karakter sebelum disimpan.
+   - Model: Flash-Lite free tier sebagai utama dan Flash sebagai cadangan (cek nama model terbaru di dokumentasi Gemini). Timeout 15 detik per percobaan.
+   - Konteks: 10 pesan terakhir (tiap item dipotong 2000 karakter) + waktu sekarang Asia/Jakarta. Riwayat hanya konteks; aksi hanya dari pesan terbaru.
+   - Persona: asisten pribadi, bahasa Indonesia santai, singkat, tanpa markdown. Tidak pernah mengaku melakukan aksi yang tidak dilakukan. Kalimat konfirmasi aksi dibuat server, bukan model.
+   - Tools. Satu pesan boleh berisi beberapa perintah (maksimal 3 aksi). Kata perintah seperti "catat" atau "ingatkan" tidak ikut ke isi. Pertanyaan tidak pernah membuat data. Jangan memaksa tool untuk pesan berupa pertanyaan.
+     - create_note(content): langsung disimpan. Rapikan dulu: judul di baris pertama, poin "- ", perbaiki typo dan singkatan, tindak lanjut di bagian "Tindak lanjut:", tanpa menambah informasi. Sertakan 2 contoh berantakan → rapi di prompt.
+     - create_reminder(title, remind_at): langsung disimpan. Tanpa jam = 09.00, tolak waktu lampau, lewati duplikat (judul dan waktu sama).
+     - open_whatsapp(phone atau contact_name, text): hanya usulan, tidak disimpan. Nomor dinormalisasi ke format 62.
+     - list_reminders (yang akan datang + terlewat dalam 24 jam, ditandai "terlewat") dan list_notes (5 terbaru): hanya membaca, dirangkum di jawaban, tanpa kartu.
+   - Error ke app hanya kode + pesan Indonesia (batas tercapai, AI sedang penuh, timeout, belum dikonfigurasi). Detail teknis hanya di log.
+2) App: Chat memanggil function. Tiap aksi tampil sebagai kartu di bawah balasan: catatan dan pengingat "Tersimpan" + tombol Batalkan (menghapus datanya); WhatsApp "Buka WhatsApp" (link wa.me, teks di-encode) + Batal. Kalau yang datang contact_name, untuk sekarang kartu meminta nomor (pencarian kontak ditambah di prompt berikutnya). Saat development tampilkan status code di pesan error.
+Rencanakan dulu dan tunggu persetujuan saya. Lalu kerjakan, deploy, dan akhiri dengan npx tsc --noEmit dan daftar tes.
+
+Part-C
+
+Tambahkan fitur HP ke Zaid-asisstant. Hanya library yang jalan di Expo Go, pasang dengan npx expo install.
+
+1) Notifikasi pengingat (expo-notifications): tiap pengingat yang tersimpan, dari chat maupun tab Pengingat, dijadwalkan sebagai notifikasi lokal di remind_at dengan id pengingat sebagai identifier. Batalkan saat dihapus, ditandai selesai, atau dibatalkan dari kartu. Sinkronkan saat tab Pengingat dibuka. Minta izin sekali dengan penjelasan singkat. Tambahkan plugin expo-notifications di app.json dengan ikon notifikasi monokrom dan warna aksen.
+2) Suara (expo-speech): balasan dibacakan dalam id-ID, sakelar "Bacakan balasan" di Pengaturan (disimpan di user_metadata), tombol speaker di tiap balasan. Input suara cukup dikte keyboard; ubah placeholder chat supaya menyebutnya.
+3) Kontak untuk WhatsApp (expo-contacts): kalau open_whatsapp berisi contact_name, app mencari di kontak HP. Daftar kontak tidak boleh dikirim ke Gemini atau Supabase. 1 cocok: kartu tampil nama + nomor. Beberapa cocok: user memilih. Tidak ketemu atau izin ditolak: minta nomor. Minta izin saat pertama dibutuhkan dengan penjelasan bahwa kontak tidak dikirim ke mana pun. Tambahkan plugin expo-contacts di app.json, dan blokir android.permission.WRITE_CONTACTS, SYSTEM_ALERT_WINDOW, READ_EXTERNAL_STORAGE, WRITE_EXTERNAL_STORAGE lewat android.blockedPermissions.
+Rencanakan dulu dan tunggu persetujuan saya. Akhiri dengan npx tsc --noEmit dan daftar tes.
+
+
+Setelah C:
+
+1. Restart Expo (ada paket baru).
+2. Ingatkan aku minum air 2 menit lagi → kembali ke Home → notifikasi muncul sekitar 2 menit kemudian.
+3. Nyalakan "Bacakan balasan" di Pengaturan → balasan terdengar (di iPhone, matikan mode silent).
+4. WA [nama kontak] bilang aku otw → kartu dengan nama + nomor. Di simulator iPhone sudah ada kontak contoh, misalnya WA Kate bilang aku otw.
+5. Peringatan kuning expo-notifications di terminal aman diabaikan. Commit dengan pesan "Fitur HP".
+
+Part-D (audit)
+
+Audit keamanan Zaid-asisstant. TAHAP INI HANYA MEMERIKSA DAN MELAPOR, jangan ubah file, database, atau function apa pun.
+1) Rahasia di repo atau riwayat git. Pastikan hanya publishable key, tanpa service_role di mana pun.
+2) Lewat MCP: advisor keamanan, RLS dan grant semua tabel, tidak ada hak untuk anon.
+3) Edge Function: pikirkan sebagai penyerang yang memanggilnya langsung dengan token sendiri. Apakah login, batas pesan, saklar, validasi, dan batas aksi tetap berlaku? Bisa membaca atau menulis data user lain?
+4) Detail error atau data pribadi yang bocor ke app atau log.
+5) Izin app yang tidak dipakai.
+Laporkan dalam tabel: tingkat (Kritis/Tinggi/Sedang/Rendah), temuan, lokasi, dampak nyata, usulan perbaikan. Pisahkan yang wajib diperbaiki sebelum APK dibagikan.
+
+Jangan jawab "lanjut" begitu saja. Agent bisa mengusulkan hal yang mengganggu kelas: konfirmasi email (link-nya tidak bisa membuka app di HP), captcha, atau fitur Supabase berbayar. Kerjakan perbaikan yang paling berdampak di bawah ini.
